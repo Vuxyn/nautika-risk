@@ -21,7 +21,7 @@ from maritime_service import (
 )
 
 st.set_page_config(
-    page_title="Peringatan Dini & Rekomendasi Pelayaran",
+    page_title="NAUTIKA - Peringatan Dini & Rekomendasi Pelayaran",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -267,7 +267,7 @@ def make_timeseries_chart(window_df: pd.DataFrame) -> go.Figure:
 
 
 def main():
-    st.title("Sistem Peringatan Dini & Rekomendasi Kelayakan Pelayaran")
+    st.title("NAUTIKA - Sistem Peringatan Dini & Rekomendasi Kelayakan Pelayaran")
     st.caption(
         "Prediksi risiko kondisi pelayaran 1 jam ke depan (t+1) berbasis 1D-CNN "
         "dengan input deret waktu 24 jam (wvht, wspd, pres) dari Open-Meteo Marine & Weather API."

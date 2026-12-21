@@ -1,4 +1,4 @@
-# Sistem Peringatan Dini & Rekomendasi Kelayakan Pelayaran
+# NAUTIKA - Sistem Peringatan Dini & Rekomendasi Kelayakan Pelayaran
 
 Proyek Deep Learning Kelompok 2: prediksi risiko kondisi pelayaran 1 jam ke depan (`t+1`) berbasis **1D-CNN** dan **Hybrid Kohonen SOM + 1D-CNN** dengan label risiko BMKG (`Aman`, `Waspada`, `Bahaya`), dilengkapi aplikasi web interaktif **Streamlit** yang terhubung ke **Open-Meteo Marine & Weather API** (live) serta fallback offline dataset **ECMWF Indonesia Januari 2026**.
 
