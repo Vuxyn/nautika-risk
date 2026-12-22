@@ -1,5 +1,7 @@
 streamlit>=1.50,<2
 plotly>=5.24,<8
+folium>=0.15,<1
+streamlit-folium>=0.22,<1
 numpy>=1.26,<3
 pandas>=2.1,<4
 requests>=2.31,<3

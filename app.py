@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import tempfile
 from pathlib import Path
 
+import folium
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+from streamlit_folium import st_folium
 
 from maritime_service import (
     INDONESIAN_PORTS,
@@ -79,6 +82,7 @@ st.markdown(
             font-size: 0.8rem;
             font-weight: 600;
             margin-right: 0.4rem;
+            margin-bottom: 0.3rem;
             background-color: #E2E8F0;
             color: #1E293B;
         }
@@ -122,6 +126,38 @@ def save_uploaded_keras_model(uploaded_file) -> Path:
     return out_path
 
 
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def describe_clicked_point(lat: float, lon: float) -> tuple[str, str]:
+    nearest = min(INDONESIAN_PORTS, key=lambda p: _haversine_km(lat, lon, p.lat, p.lon))
+    dist_km = _haversine_km(lat, lon, nearest.lat, nearest.lon)
+    title = f"Titik Peta ({lat:.3f}, {lon:.3f})"
+    if dist_km <= 250.0:
+        note = f"Dipilih langsung dari peta (sekitar {dist_km:.0f} km dari {nearest.name})."
+    else:
+        note = "Dipilih langsung dari peta interaktif perairan."
+    return title, note
+
+
+def init_location_state():
+    default_port = INDONESIAN_PORTS[3]  # Pelabuhan Benoa
+    if "selected_lat" not in st.session_state:
+        st.session_state.selected_lat = default_port.lat
+        st.session_state.selected_lon = default_port.lon
+        st.session_state.selected_name = default_port.name
+        st.session_state.selected_note = f"{default_port.region} - {default_port.note}"
+        st.session_state.selection_mode = "preset"
+        st.session_state.prev_port_name = default_port.name
+        st.session_state.last_processed_click = None
+
+
 def make_probability_chart(probs: dict[str, float], tau_bahaya: float | None) -> go.Figure:
     labels = ["Aman", "Waspada", "Bahaya"]
     values = [probs[k] * 100.0 for k in labels]
@@ -150,51 +186,54 @@ def make_probability_chart(probs: dict[str, float], tau_bahaya: float | None) ->
         xaxis_title="Probabilitas (%)",
         xaxis=dict(range=[0, 112]),
         yaxis=dict(autorange="reversed"),
-        height=260,
+        height=250,
         margin=dict(l=10, r=20, t=45, b=35),
     )
     return fig
 
 
-def make_port_map(active_name: str, active_lat: float, active_lon: float, risk_label: str) -> go.Figure:
-    other_lats = [p.lat for p in INDONESIAN_PORTS if p.name != active_name]
-    other_lons = [p.lon for p in INDONESIAN_PORTS if p.name != active_name]
-    other_names = [p.name for p in INDONESIAN_PORTS if p.name != active_name]
+def make_clickable_folium_map(
+    active_name: str,
+    active_lat: float,
+    active_lon: float,
+    risk_label: str,
+) -> folium.Map:
+    m = folium.Map(
+        location=[active_lat, active_lon],
+        zoom_start=5,
+        tiles="OpenStreetMap",
+        control_scale=True,
+    )
 
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scattermap(
-            lat=other_lats,
-            lon=other_lons,
-            mode="markers",
-            marker=dict(size=9, color="#64748B", opacity=0.75),
-            text=other_names,
-            hovertemplate="<b>%{text}</b><br>Lat: %{lat:.2f}, Lon: %{lon:.2f}<extra></extra>",
-            name="Pelabuhan Lain",
-        )
-    )
-    fig.add_trace(
-        go.Scattermap(
-            lat=[active_lat],
-            lon=[active_lon],
-            mode="markers",
-            marker=dict(size=16, color=RISK_STYLES[risk_label]["hex"]),
-            text=[f"{active_name} ({risk_label})"],
-            hovertemplate="<b>%{text}</b><br>Lat: %{lat:.2f}, Lon: %{lon:.2f}<extra></extra>",
-            name="Titik Aktif",
-        )
-    )
-    fig.update_layout(
-        map=dict(
-            style="open-street-map",
-            center=dict(lat=active_lat, lon=active_lon),
-            zoom=4.6,
+    for p in INDONESIAN_PORTS:
+        folium.CircleMarker(
+            location=[p.lat, p.lon],
+            radius=6,
+            color="#334155",
+            weight=1.5,
+            fill=True,
+            fill_color="#64748B",
+            fill_opacity=0.8,
+            tooltip=f"{p.name} ({p.lat:.2f}, {p.lon:.2f})",
+        ).add_to(m)
+
+    risk_hex = RISK_STYLES[risk_label]["hex"]
+    folium.CircleMarker(
+        location=[active_lat, active_lon],
+        radius=11,
+        color="#FFFFFF",
+        weight=2.5,
+        fill=True,
+        fill_color=risk_hex,
+        fill_opacity=0.95,
+        tooltip=f"Titik Aktif: {active_name} - Risiko {risk_label}",
+        popup=folium.Popup(
+            f"<b>{active_name}</b><br>Koordinat: {active_lat:.3f}, {active_lon:.3f}<br>Prediksi t+1: <b>{risk_label}</b>",
+            max_width=260,
         ),
-        height=310,
-        margin=dict(l=0, r=0, t=0, b=0),
-        showlegend=False,
-    )
-    return fig
+    ).add_to(m)
+
+    return m
 
 
 def make_timeseries_chart(window_df: pd.DataFrame) -> go.Figure:
@@ -267,10 +306,13 @@ def make_timeseries_chart(window_df: pd.DataFrame) -> go.Figure:
 
 
 def main():
+    init_location_state()
+
     st.title("NAUTIKA - Sistem Peringatan Dini & Rekomendasi Kelayakan Pelayaran")
     st.caption(
         "Prediksi risiko kondisi pelayaran 1 jam ke depan (t+1) berbasis 1D-CNN "
-        "dengan input deret waktu 24 jam (wvht, wspd, pres) dari Open-Meteo Marine & Weather API."
+        "dengan input deret waktu 24 jam (wvht, wspd, pres). Klik titik perairan mana saja di peta "
+        "atau pilih pelabuhan di panel kiri."
     )
 
     # Sidebar
@@ -287,19 +329,54 @@ def main():
         )
 
         st.subheader("Lokasi Perairan")
-        use_custom_coords = st.checkbox("Gunakan koordinat kustom (lat/lon)", value=False)
-        if not use_custom_coords:
-            port_names = [p.name for p in INDONESIAN_PORTS]
-            selected_port_name = st.selectbox("Pilih Pelabuhan / Lintasan", port_names, index=3)
+        port_names = [p.name for p in INDONESIAN_PORTS]
+        default_idx = port_names.index(st.session_state.prev_port_name)
+        selected_port_name = st.selectbox("Pilih Pelabuhan Preset", port_names, index=default_idx)
+
+        if selected_port_name != st.session_state.prev_port_name:
             port = next(p for p in INDONESIAN_PORTS if p.name == selected_port_name)
-            lat, lon = port.lat, port.lon
-            location_label = port.name
-            location_note = f"{port.region} - {port.note}"
-        else:
-            lat = st.number_input("Latitude (-12.0 s/d 6.0)", value=-8.95, min_value=-60.0, max_value=60.0, step=0.1)
-            lon = st.number_input("Longitude (95.0 s/d 141.0)", value=115.25, min_value=-180.0, max_value=180.0, step=0.1)
-            location_label = f"Koordinat Kustom ({lat:.2f}, {lon:.2f})"
+            st.session_state.selected_lat = port.lat
+            st.session_state.selected_lon = port.lon
+            st.session_state.selected_name = port.name
+            st.session_state.selected_note = f"{port.region} - {port.note}"
+            st.session_state.selection_mode = "preset"
+            st.session_state.prev_port_name = selected_port_name
+
+        use_custom_coords = st.checkbox("Input koordinat manual (lat/lon)", value=False)
+        if use_custom_coords:
+            manual_lat = st.number_input(
+                "Latitude (-12.0 s/d 6.0)",
+                value=float(st.session_state.selected_lat),
+                min_value=-60.0,
+                max_value=60.0,
+                step=0.1,
+            )
+            manual_lon = st.number_input(
+                "Longitude (95.0 s/d 141.0)",
+                value=float(st.session_state.selected_lon),
+                min_value=-180.0,
+                max_value=180.0,
+                step=0.1,
+            )
+            lat, lon = manual_lat, manual_lon
+            location_label = f"Koordinat Manual ({lat:.3f}, {lon:.3f})"
             location_note = "Pastikan titik berada di perairan lepas agar grid gelombang laut tersedia."
+        else:
+            lat = float(st.session_state.selected_lat)
+            lon = float(st.session_state.selected_lon)
+            location_label = st.session_state.selected_name
+            location_note = st.session_state.selected_note
+
+            if st.session_state.selection_mode == "map":
+                st.info(f"Aktif: Titik klik peta ({lat:.3f}, {lon:.3f})")
+                if st.button("Kembali ke Pelabuhan Preset", width="stretch"):
+                    port = next(p for p in INDONESIAN_PORTS if p.name == selected_port_name)
+                    st.session_state.selected_lat = port.lat
+                    st.session_state.selected_lon = port.lon
+                    st.session_state.selected_name = port.name
+                    st.session_state.selected_note = f"{port.region} - {port.note}"
+                    st.session_state.selection_mode = "preset"
+                    st.rerun()
 
         offline_hour_idx = 360
         if data_mode.startswith("Offline"):
@@ -365,8 +442,8 @@ def main():
             window_df, meta = get_live_window(lat, lon)
         except Exception as exc:
             fallback_notice = (
-                f"Pengambilan data Live Open-Meteo gagal ({exc}). "
-                "Aplikasi otomatis beralih ke dataset lokal ECMWF Indonesia Jan 2026."
+                f"Pengambilan data Live Open-Meteo di ({lat:.3f}, {lon:.3f}) tidak tersedia ({exc}). "
+                "Klik area laut lepas di peta untuk prediksi Live, sementara ditampilkan data fallback ECMWF terdekat."
             )
             window_df, meta = get_offline_window(lat, lon, offline_hour_idx)
     else:
@@ -449,17 +526,45 @@ def main():
         f"P(Bahaya): {pred['probs']['Bahaya']*100:.1f}%",
     )
 
-    # Middle section: Probabilities + Map vs Vessel Recommendations
-    col_left, col_right = st.columns([1.05, 1.25], gap="large")
+    # Middle section: Clickable Map + Probabilities vs Vessel Recommendations
+    col_left, col_right = st.columns([1.1, 1.2], gap="large")
 
     with col_left:
+        st.subheader("Peta Interaktif Perairan (Klik Titik untuk Prediksi)")
+        st.caption(
+            "Klik area laut mana saja di peta untuk langsung memprediksi risiko pelayaran di koordinat tersebut. "
+            "Titik abu-abu adalah 11 pelabuhan preset, titik berwarna adalah lokasi aktif."
+        )
+        folium_map = make_clickable_folium_map(
+            location_label,
+            lat if meta["is_live"] else meta["resolved_lat"],
+            lon if meta["is_live"] else meta["resolved_lon"],
+            risk_label,
+        )
+        map_state = st_folium(
+            folium_map,
+            height=340,
+            use_container_width=True,
+            returned_objects=["last_clicked"],
+            key="nautika_clickable_map",
+        )
+
+        if map_state and map_state.get("last_clicked"):
+            clicked_lat = float(map_state["last_clicked"]["lat"])
+            clicked_lon = float(map_state["last_clicked"]["lng"])
+            click_key = (round(clicked_lat, 5), round(clicked_lon, 5))
+            if click_key != st.session_state.last_processed_click:
+                st.session_state.last_processed_click = click_key
+                st.session_state.selected_lat = round(clicked_lat, 4)
+                st.session_state.selected_lon = round(clicked_lon, 4)
+                c_title, c_note = describe_clicked_point(clicked_lat, clicked_lon)
+                st.session_state.selected_name = c_title
+                st.session_state.selected_note = c_note
+                st.session_state.selection_mode = "map"
+                st.rerun()
+
         st.plotly_chart(
             make_probability_chart(pred["probs"], tau_bahaya),
-            width="stretch",
-        )
-        st.subheader("Peta Lokasi Titik Perairan")
-        st.plotly_chart(
-            make_port_map(location_label, meta["resolved_lat"], meta["resolved_lon"], risk_label),
             width="stretch",
         )
 
@@ -482,7 +587,6 @@ def main():
             },
         )
 
-        # Reference t+1 comparison if available
         ref_next = meta.get("next_hour_ref")
         if ref_next is not None:
             ref_label = ["Aman", "Waspada", "Bahaya"][ref_next["bmkg_class"]]
