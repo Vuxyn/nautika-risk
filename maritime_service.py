@@ -182,39 +182,83 @@ def _build_exp2_fallback():
     return keras.Model(inputs, outputs)
 
 
+def _expected_input_channels(model) -> int | None:
+    """Return the model's expected input channels, if it can be read."""
+    layers = getattr(model, "layers_spec", None)
+    if layers:
+        shape = layers[0].get("config", {}).get("batch_shape") or []
+        return int(shape[-1]) if shape else None
+    shape = getattr(model, "input_shape", None)
+    if shape:
+        return int(shape[-1])
+    return None
+
+
+def _maybe_wrap_som_hybrid(model, model_path: Path):
+    """Wrap 12-channel models with the SOM enrichment step.
+
+    Hybrid SOM+1D-CNN models expect 12 input channels (3 scaled features +
+    9 one-hot SOM clusters) while the app feeds scaled (24, 3) windows.
+    The wrapper applies the SOM transform first, so no caller changes.
+    Requires som_weights.npy next to the model file or in models/.
+    """
+    if _expected_input_channels(model) != 12:
+        return model
+
+    from som_transform import (
+        SOMHybridModel,
+        find_som_weights,
+        load_som_prototypes,
+    )
+
+    weights_path = find_som_weights(model_path)
+    if weights_path is None:
+        raise ValueError(
+            "Model hybrid SOM membutuhkan som_weights.npy di folder yang sama "
+            "dengan file model atau di folder models/."
+        )
+    return SOMHybridModel(model, load_som_prototypes(weights_path))
+
+
 def load_keras_model(model_path: Path):
     """
     Load either the exp2_model directory (config + weights) or a .keras file.
     Uses the lightweight NumPy+h5py runner first for instant startup and minimal RAM
     on cloud tiers (Streamlit Community Cloud / Hugging Face Spaces), and falls back
     to Keras/TensorFlow automatically if a custom/branched architecture is uploaded.
+
+    Hybrid SOM+1D-CNN models (12 input channels) are wrapped automatically so
+    the app can keep feeding (24, 3) scaled windows; see som_transform.py.
     """
     model_path = Path(model_path)
+    model = None
     try:
         from numpy_keras_runner import LightweightKeras1DCNN
 
-        return LightweightKeras1DCNN.from_path(model_path)
+        model = LightweightKeras1DCNN.from_path(model_path)
     except Exception:
-        pass
+        model = None
 
-    import keras
+    if model is None:
+        import keras
 
-    if model_path.is_dir():
-        config_path = model_path / "config.json"
-        weights_path = model_path / "model.weights.h5"
-        if config_path.exists():
-            with open(config_path, encoding="utf-8") as handle:
-                cfg = json.load(handle)
-            try:
-                model = keras.saving.deserialize_keras_object(cfg)
-            except Exception:
+        if model_path.is_dir():
+            config_path = model_path / "config.json"
+            weights_path = model_path / "model.weights.h5"
+            if config_path.exists():
+                with open(config_path, encoding="utf-8") as handle:
+                    cfg = json.load(handle)
+                try:
+                    model = keras.saving.deserialize_keras_object(cfg)
+                except Exception:
+                    model = _build_exp2_fallback()
+            else:
                 model = _build_exp2_fallback()
+            model.load_weights(weights_path)
         else:
-            model = _build_exp2_fallback()
-        model.load_weights(weights_path)
-        return model
+            model = keras.models.load_model(model_path, compile=False)
 
-    return keras.models.load_model(model_path, compile=False)
+    return _maybe_wrap_som_hybrid(model, model_path)
 
 
 def compute_bmkg_class(wvht_m: float, wspd_ms: float) -> int:
